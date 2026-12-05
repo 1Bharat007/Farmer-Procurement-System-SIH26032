@@ -6,6 +6,7 @@ Problem Statement 26032: Farmer Procurement Queue & Slot Management Platform
 Ministry of Consumer Affairs, Food & Public Distribution
 """
 
+import sys
 from datetime import timedelta
 from pathlib import Path
 try:
@@ -200,8 +201,12 @@ REST_FRAMEWORK = {
         'rest_framework.permissions.IsAuthenticated',
     ),
     'DEFAULT_RENDERER_CLASSES': (
-        'rest_framework.renderers.JSONRenderer',
-        'rest_framework.renderers.BrowsableAPIRenderer',
+        ('rest_framework.renderers.JSONRenderer',)
+        if not DEBUG
+        else (
+            'rest_framework.renderers.JSONRenderer',
+            'rest_framework.renderers.BrowsableAPIRenderer',
+        )
     ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
@@ -257,11 +262,17 @@ if _REDIS_IS_TLS:
     import ssl as _ssl
     _CHANNELS_REDIS_CONFIG['ssl_cert_reqs'] = _ssl.CERT_NONE
 
-if config('USE_INMEMORY_CHANNELS', default=False, cast=bool):
+_RUNNING_TESTS = 'test' in sys.argv
+if config('USE_INMEMORY_CHANNELS', default=False, cast=bool) or _RUNNING_TESTS:
     CHANNEL_LAYERS = {
         'default': {
             'BACKEND': 'channels.layers.InMemoryChannelLayer',
         },
+    }
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        }
     }
 else:
     CHANNEL_LAYERS = {
@@ -270,6 +281,22 @@ else:
             'CONFIG': _CHANNELS_REDIS_CONFIG,
         },
     }
+    _REDIS_CACHE_OPTIONS = {'ssl_cert_reqs': None} if _REDIS_IS_TLS else {}
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'OPTIONS': _REDIS_CACHE_OPTIONS,
+        }
+    }
+
+# Production Security Headers (enforced when DEBUG=False)
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    X_FRAME_OPTIONS = 'DENY'
 
 # Celery Configuration
 CELERY_BROKER_URL = REDIS_URL

@@ -64,6 +64,21 @@ class SlotBookingAndConcurrencyTests(APITransactionTestCase):
         self.assertEqual(self.slot.booked_count, 1)
         self.assertTrue(self.slot.is_full)
 
+    def test_duplicate_active_booking_same_slot_rejected(self):
+        """A farmer cannot book the exact same slot twice while an active booking exists."""
+        self.slot.capacity = 5
+        self.slot.save(update_fields=['capacity'])
+        self.client.force_authenticate(user=self.farmer1)
+
+        first = self.client.post('/api/bookings/', {'slot': self.slot.id, 'quantity_kg': 400}, format='json')
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+
+        second = self.client.post('/api/bookings/', {'slot': self.slot.id, 'quantity_kg': 400}, format='json')
+        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('already have an active booking', str(second.data).lower())
+        self.slot.refresh_from_db()
+        self.assertEqual(self.slot.booked_count, 1)
+
     def test_book_full_slot_fails_cleanly(self):
         """Booking a slot that has reached capacity returns 400 Bad Request."""
         # Fill slot to capacity

@@ -142,16 +142,19 @@ class SendFarmerOTPView(APIView):
 
         is_registered = Farmer.objects.filter(phone_number=clean_phone).exists()
 
-        return Response({
+        response_payload = {
             "status": "success",
             "message": f"OTP sent successfully to registered mobile +91-{clean_phone}.",
             "phone_number": clean_phone,
             "phone": clean_phone,
             "is_registered": is_registered,
             "expires_in_minutes": 5,
-            # In dev mode, provide dev_otp for rapid testing convenience
-            "dev_otp": otp_code,
-        }, status=status.HTTP_200_OK)
+        }
+        # Only expose dev_otp in local debug mode — NEVER in production
+        if settings.DEBUG:
+            response_payload["dev_otp"] = otp_code
+
+        return Response(response_payload, status=status.HTTP_200_OK)
 
 
 class VerifyFarmerOTPView(APIView):
@@ -161,6 +164,7 @@ class VerifyFarmerOTPView(APIView):
     Logs in an existing Farmer or auto-creates a new Farmer profile, returning JWT tokens.
     """
     permission_classes = [AllowAny]
+    throttle_classes = [OTPRateThrottle]
 
     def post(self, request):
         serializer = VerifyOTPSerializer(data=request.data)
@@ -181,7 +185,8 @@ class VerifyFarmerOTPView(APIView):
             created_at__gte=five_minutes_ago
         ).order_by('-created_at').first()
 
-        is_master_otp = (clean_otp == "123456")
+        # Master demo OTP is strictly restricted to DEBUG mode
+        is_master_otp = settings.DEBUG and (clean_otp == "123456")
 
         if not valid_record and not is_master_otp:
             # Check if an expired matching OTP exists

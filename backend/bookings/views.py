@@ -97,12 +97,24 @@ class BookingViewSet(viewsets.ModelViewSet):
         slot = serializer.validated_data.get('slot')
         slot_id = slot.id if slot else self.request.data.get('slot')
 
+        target_farmer = farmer if (farmer and user.is_staff) else user
+
         with transaction.atomic():
             if slot_id:
                 try:
                     locked_slot = Slot.objects.select_for_update().get(pk=slot_id)
                 except Slot.DoesNotExist:
                     raise exceptions.ValidationError({"slot": "Invalid slot specified."})
+
+                # Prevent duplicate active bookings for the same farmer & slot (e.g. double-tap on slow 3G)
+                if Booking.objects.filter(
+                    farmer=target_farmer,
+                    slot=locked_slot,
+                    status__in=['booked', 'checked_in', 'in_queue']
+                ).exists():
+                    raise exceptions.ValidationError({
+                        "slot": "You already have an active booking for this slot."
+                    })
 
                 if locked_slot.booked_count >= locked_slot.capacity:
                     raise exceptions.ValidationError({
@@ -113,10 +125,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                 locked_slot.save(update_fields=['booked_count'])
                 serializer.validated_data['slot'] = locked_slot
 
-            if not farmer or not user.is_staff:
-                booking = serializer.save(farmer=user)
-            else:
-                booking = serializer.save()
+            booking = serializer.save(farmer=target_farmer)
 
         logger.info(
             f"[BOOKING CREATED] Booking #{booking.id} created for farmer {booking.farmer.phone_number} "
@@ -134,6 +143,42 @@ class BookingViewSet(viewsets.ModelViewSet):
             # Graceful degradation: never fail booking creation if Celery/Redis queueing fails
             logger.warning(
                 f"[CELERY/REDIS DEGRADED] Could not dispatch confirmation SMS for Booking #{booking.id}: {exc}"
+            )
+
+    @staticmethod
+    def _issue_queue_token(booking, token_date):
+        """
+        Atomically issue a sequential QueueToken for a checked-in booking,
+        locking the centre row to prevent token_number collisions across concurrent gate operators.
+        """
+        from queue_app.models import QueueToken
+        from centres.models import ProcurementCentre
+        from django.db.models import Max
+
+        with transaction.atomic():
+            ProcurementCentre.objects.select_for_update().get(pk=booking.slot.centre_id)
+            existing = QueueToken.objects.filter(booking=booking).first()
+            if existing:
+                return existing
+
+            next_num = (
+                QueueToken.objects.filter(centre=booking.slot.centre, date=token_date)
+                .aggregate(Max('token_number'))['token_number__max'] or 0
+            ) + 1
+            waiting_ahead = QueueToken.objects.filter(
+                centre=booking.slot.centre,
+                date=token_date,
+                status='waiting'
+            ).count()
+            avg_mins = booking.slot.centre.avg_processing_time_minutes or 15
+
+            return QueueToken.objects.create(
+                booking=booking,
+                centre=booking.slot.centre,
+                date=token_date,
+                token_number=next_num,
+                status='waiting',
+                estimated_wait_minutes=waiting_ahead * avg_mins,
             )
 
     @action(detail=False, methods=['post'], url_path='check-in-qr')
@@ -196,25 +241,8 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.status = 'checked_in'
         booking.save(update_fields=['status', 'updated_at'])
 
-        # Auto-create queue token if not exists
-        from queue_app.models import QueueToken
-        from django.db.models import Max
-
-        token_num = (
-            QueueToken.objects.filter(centre=booking.slot.centre, date=today)
-            .aggregate(Max('token_number'))['token_number__max'] or 0
-        ) + 1
-
-        queue_token, _ = QueueToken.objects.get_or_create(
-            booking=booking,
-            defaults={
-                'centre': booking.slot.centre,
-                'date': today,
-                'token_number': token_num,
-                'status': 'waiting',
-                'estimated_wait_minutes': 20,
-            }
-        )
+        # Auto-create queue token atomically
+        queue_token = self._issue_queue_token(booking, today)
 
         # Trigger queue broadcast
         try:
@@ -270,23 +298,8 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.status = 'checked_in'
         booking.save(update_fields=['status', 'updated_at'])
 
-        # Auto-create queue token if not exists
-        from queue_app.models import QueueToken
-        from django.db.models import Max
-
-        token, created = QueueToken.objects.get_or_create(
-            booking=booking,
-            defaults={
-                'centre': booking.slot.centre,
-                'date': booking.slot.date,
-                'token_number': (
-                    QueueToken.objects.filter(centre=booking.slot.centre, date=booking.slot.date)
-                    .aggregate(Max('token_number'))['token_number__max'] or 0
-                ) + 1,
-                'status': 'waiting',
-                'estimated_wait_minutes': 20,
-            }
-        )
+        # Auto-create queue token atomically
+        token = self._issue_queue_token(booking, booking.slot.date)
 
         # Trigger queue broadcast
         try:

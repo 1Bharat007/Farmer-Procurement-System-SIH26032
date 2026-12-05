@@ -4,6 +4,8 @@ Smart India Hackathon 2026 - Problem Statement 26032
 """
 
 from datetime import timedelta
+from django.core.cache import cache
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -21,6 +23,7 @@ class FarmerOTPFlowTests(APITestCase):
     """
 
     def setUp(self):
+        cache.clear()
         self.existing_phone = "9876543210"
         self.new_phone = "9876543299"
 
@@ -35,6 +38,7 @@ class FarmerOTPFlowTests(APITestCase):
             crop_type="Wheat",
         )
 
+    @override_settings(DEBUG=True)
     def test_send_otp_succeeds(self):
         """Test POST /api/auth/farmer/send-otp/ returns 200 and dispatches OTP."""
         response = self.client.post(
@@ -136,3 +140,22 @@ class FarmerOTPFlowTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data.get('status'), 'error')
         self.assertIn('expired', str(response.data).lower())
+
+    @override_settings(DEBUG=False)
+    def test_production_mode_hides_dev_otp_and_rejects_master_otp(self):
+        """In production (DEBUG=False), dev_otp must never be returned and master OTP 123456 must be rejected."""
+        send_res = self.client.post(
+            '/api/auth/farmer/send-otp/',
+            {'phone_number': self.existing_phone},
+            format='json'
+        )
+        self.assertEqual(send_res.status_code, status.HTTP_200_OK)
+        self.assertNotIn('dev_otp', send_res.data)
+
+        verify_res = self.client.post(
+            '/api/auth/farmer/verify-otp/',
+            {'phone_number': self.existing_phone, 'otp': '123456'},
+            format='json'
+        )
+        self.assertEqual(verify_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('Invalid OTP', str(verify_res.data))
