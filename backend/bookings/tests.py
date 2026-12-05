@@ -278,7 +278,7 @@ class QueueStatusTransitionTests(APITestCase):
         )
 
     def test_valid_booking_lifecycle_transitions(self):
-        """Status moves correctly: booked -> checked_in -> completed."""
+        """Status moves correctly: booked -> checked_in -> called -> completed (with DBT payment)."""
         self.client.force_authenticate(user=self.staff_user)
 
         # 1. Gate check-in via QR or check-in endpoint
@@ -291,7 +291,15 @@ class QueueStatusTransitionTests(APITestCase):
         self.assertIsNotNone(token)
         self.assertEqual(token.status, 'waiting')
 
-        # 2. Complete token intake via queue endpoint
+        # 2. Call token to gate/weighbridge via queue endpoint
+        res_call = self.client.post(f'/api/queue/{token.id}/call/')
+        self.assertEqual(res_call.status_code, status.HTTP_200_OK)
+        self.booking.refresh_from_db()
+        token.refresh_from_db()
+        self.assertEqual(self.booking.status, 'in_queue')
+        self.assertEqual(token.status, 'called')
+
+        # 3. Complete token intake via queue endpoint
         res_complete = self.client.post(f'/api/queue/{token.id}/complete/')
         self.assertEqual(res_complete.status_code, status.HTTP_200_OK)
 
@@ -299,6 +307,15 @@ class QueueStatusTransitionTests(APITestCase):
         token.refresh_from_db()
         self.assertEqual(self.booking.status, 'completed')
         self.assertEqual(token.status, 'completed')
+
+        # 4. Verify DBT PaymentStatus record automatically created
+        from bookings.models import PaymentStatus
+        payment = PaymentStatus.objects.filter(booking=self.booking).first()
+        self.assertIsNotNone(payment)
+        self.assertEqual(payment.status, 'processing')
+        # 1200kg * 22.75 = 27300.00
+        self.assertEqual(float(payment.amount), 27300.00)
+        self.assertTrue(payment.transaction_reference.startswith("DBT-PFMS-2026-"))
 
     def test_invalid_transition_on_completed_booking_rejected(self):
         """Checking in an already-completed booking is rejected cleanly with 400."""

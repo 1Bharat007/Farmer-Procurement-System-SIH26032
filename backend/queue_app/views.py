@@ -1,3 +1,6 @@
+from decimal import Decimal
+import logging
+import uuid
 from rest_framework import viewsets, permissions, status
 from rest_framework.views import APIView
 from rest_framework.decorators import action
@@ -5,7 +8,10 @@ from rest_framework.response import Response
 from django.utils import timezone
 from .models import QueueToken
 from .serializers import QueueTokenSerializer
+from bookings.models import PaymentStatus
 from accounts.permissions import IsOwnerOrCentreOperatorOrAdmin
+
+logger = logging.getLogger('queue_app')
 
 
 class QueueRootView(APIView):
@@ -95,7 +101,7 @@ class QueueTokenViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='call')
     def call_token(self, request, pk=None):
-        """Call token to gate / weighbridge."""
+        """Call token to gate / weighbridge and broadcast over WebSocket."""
         token = self.get_object()
         token.status = 'called'
         token.called_at = timezone.now()
@@ -105,6 +111,29 @@ class QueueTokenViewSet(viewsets.ModelViewSet):
         token.booking.status = 'in_queue'
         token.booking.save(update_fields=['status', 'updated_at'])
 
+        # Real-time WebSocket broadcast to centre queue subscribers
+        try:
+            from channels.layers import get_channel_layer
+            from asgiref.sync import async_to_sync
+            channel_layer = get_channel_layer()
+            if channel_layer:
+                async_to_sync(channel_layer.group_send)(
+                    f"queue_{token.centre_id}",
+                    {
+                        "type": "queue.update",
+                        "message": {
+                            "event": "token_called",
+                            "token_id": token.id,
+                            "token_number": token.token_number,
+                            "farmer_name": token.booking.farmer.full_name,
+                            "booking_id": token.booking_id,
+                            "centre_id": token.centre_id,
+                        }
+                    }
+                )
+        except Exception as exc:
+            logger.warning(f"Queue broadcast error on call_token: {exc}")
+
         return Response({
             "status": "success",
             "message": f"Token #{token.token_number} called to gate.",
@@ -113,7 +142,7 @@ class QueueTokenViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='complete')
     def complete_token(self, request, pk=None):
-        """Mark token intake as completed."""
+        """Mark token intake as completed, generate DBT payment, and broadcast over WebSocket."""
         token = self.get_object()
         token.status = 'completed'
         token.served_at = timezone.now()
@@ -123,8 +152,54 @@ class QueueTokenViewSet(viewsets.ModelViewSet):
         token.booking.status = 'completed'
         token.booking.save(update_fields=['status', 'updated_at'])
 
+        # Auto-generate or update DBT PaymentStatus for completed booking
+        payment_info = None
+        try:
+            msp_rate = Decimal("22.75")
+            qty = Decimal(str(token.booking.quantity_kg or "1000"))
+            payout_amount = (qty * msp_rate).quantize(Decimal("0.01"))
+            ref = f"DBT-PFMS-2026-{token.booking_id:05d}-{uuid.uuid4().hex[:6].upper()}"
+            payment_obj, _ = PaymentStatus.objects.get_or_create(
+                booking=token.booking,
+                defaults={
+                    "amount": payout_amount,
+                    "status": "processing",
+                    "transaction_reference": ref,
+                }
+            )
+            payment_info = {
+                "amount": str(payment_obj.amount),
+                "status": payment_obj.status,
+                "reference": payment_obj.transaction_reference,
+            }
+        except Exception as exc:
+            logger.warning(f"Failed to auto-generate DBT payment for Booking #{token.booking_id}: {exc}")
+
+        # Real-time WebSocket broadcast to centre queue subscribers
+        try:
+            from channels.layers import get_channel_layer
+            from asgiref.sync import async_to_sync
+            channel_layer = get_channel_layer()
+            if channel_layer:
+                async_to_sync(channel_layer.group_send)(
+                    f"queue_{token.centre_id}",
+                    {
+                        "type": "queue.update",
+                        "message": {
+                            "event": "token_completed",
+                            "token_id": token.id,
+                            "token_number": token.token_number,
+                            "booking_id": token.booking_id,
+                            "centre_id": token.centre_id,
+                        }
+                    }
+                )
+        except Exception as exc:
+            logger.warning(f"Queue broadcast error on complete_token: {exc}")
+
         return Response({
             "status": "success",
             "message": f"Token #{token.token_number} marked as completed.",
             "token_id": token.id,
+            "payment": payment_info,
         })

@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import {
-  ArrowLeft, BarChart3, Building2, LogOut, Users,
+  ArrowLeft, ArrowRight, BarChart3, Building2, LogOut, Users,
   Loader2, RefreshCw, AlertCircle, CheckCircle2, QrCode,
   Clock, Package, Check, Clipboard, TrendingUp
 } from "lucide-react";
@@ -239,6 +239,32 @@ export default function AdminPortalPage() {
       await loadBookings();
     } catch (err: any) {
       setActionError(getFriendlyErrorMessage(err, "Check-in failed. Please try again."));
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const handleCallToken = async (bookingId: number, tokenId: number) => {
+    setActionId(bookingId);
+    setActionError(null);
+    try {
+      await apiClient.queue.call(tokenId);
+      await loadBookings();
+    } catch (err: any) {
+      setActionError(getFriendlyErrorMessage(err, "Failed to call token to gate."));
+    } finally {
+      setActionId(null);
+    }
+  };
+
+  const handleCompleteToken = async (bookingId: number, tokenId: number) => {
+    setActionId(bookingId);
+    setActionError(null);
+    try {
+      await apiClient.queue.complete(tokenId);
+      await loadBookings();
+    } catch (err: any) {
+      setActionError(getFriendlyErrorMessage(err, "Failed to mark intake as completed."));
     } finally {
       setActionId(null);
     }
@@ -595,11 +621,37 @@ export default function AdminPortalPage() {
                         {token && <div className="text-[11px] text-[#80868B] mt-0.5">Est. wait: {token.estimated_wait_minutes} min</div>}
                       </div>
                     </div>
-                    <div className="flex gap-2 shrink-0">
-                      <Button variant="outline" size="sm" disabled={actionId === b.id} onClick={() => handleCheckIn(b.id)}>
-                        {actionId === b.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 mr-1" />}
-                        {b.status === "booked" ? "Check In" : "Advance"}
-                      </Button>
+                    <div className="flex gap-2 shrink-0 flex-wrap">
+                      {!token && (
+                        <Button variant="outline" size="sm" disabled={actionId === b.id} onClick={() => handleCheckIn(b.id)}>
+                          {actionId === b.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 mr-1" />}
+                          Check In
+                        </Button>
+                      )}
+                      {token && token.status === "waiting" && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={actionId === b.id}
+                          onClick={() => handleCallToken(b.id, token.id)}
+                          className="border-[#0B3D91] text-[#0B3D91] hover:bg-[#E8F0FE]"
+                        >
+                          {actionId === b.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4 mr-1" />}
+                          Call to Gate
+                        </Button>
+                      )}
+                      {token && token.status !== "completed" && (
+                        <Button
+                          variant="default"
+                          size="sm"
+                          disabled={actionId === b.id}
+                          onClick={() => handleCompleteToken(b.id, token.id)}
+                          className="bg-[#1E8E3E] hover:bg-[#137333] text-white"
+                        >
+                          {actionId === b.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4 mr-1" />}
+                          Mark Completed
+                        </Button>
+                      )}
                     </div>
                   </div>
                 </Card>

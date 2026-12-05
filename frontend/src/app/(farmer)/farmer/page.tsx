@@ -11,8 +11,9 @@ import { Badge } from "@/components/ui/badge";
 import {
   ArrowLeft, Calendar, Clock, LogOut, ShieldCheck,
   Loader2, CheckCircle2, XCircle, ChevronRight,
-  Package, AlertCircle, RefreshCw, X, MapPin, Building2, QrCode
+  Package, AlertCircle, RefreshCw, X, MapPin, Building2, QrCode, CreditCard
 } from "lucide-react";
+import { useQueueWebSocket } from "@/lib/useQueueWebSocket";
 
 interface FarmerUser {
   id: number;
@@ -54,6 +55,21 @@ interface Slot {
   };
 }
 
+interface QueueTokenSummary {
+  id: number;
+  token_number: number;
+  status: string;
+  estimated_wait_minutes: number;
+}
+
+interface PaymentSummary {
+  id: number;
+  amount: string;
+  status: string;
+  transaction_reference?: string;
+  paid_at?: string;
+}
+
 interface Booking {
   id: number;
   slot: number;
@@ -62,6 +78,8 @@ interface Booking {
   quantity_kg: string;
   qr_code_token: string;
   notes?: string;
+  queue_token?: QueueTokenSummary;
+  payment?: PaymentSummary;
   created_at: string;
   updated_at: string;
 }
@@ -354,6 +372,20 @@ export default function FarmerPortalPage() {
 
   const nextUpcoming = upcomingBookings[0];
 
+  // Live WebSocket connection to the procurement centre queue of the next delivery
+  const activeCentreId = nextUpcoming?.slot_details?.centre || null;
+
+  useQueueWebSocket({
+    centreId: activeCentreId,
+    onMessage: () => {
+      loadBookings();
+    },
+    onResync: () => {
+      loadBookings();
+    },
+    enabled: !!user && !!activeCentreId,
+  });
+
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-[#202124] flex flex-col font-sans">
       {/* Top Header */}
@@ -487,6 +519,22 @@ export default function FarmerPortalPage() {
                     <div className="text-[13px] text-[#5F6368]">
                       {formatDate(nextUpcoming.slot_details?.date)} &bull; {formatTime(nextUpcoming.slot_details?.start_time)} to {formatTime(nextUpcoming.slot_details?.end_time)} &bull; {nextUpcoming.quantity_kg} kg
                     </div>
+                    {nextUpcoming.queue_token && (
+                      <div className="pt-1 flex items-center gap-2">
+                        <span className="text-[12px] font-semibold text-[#0B3D91] bg-white px-2 py-0.5 rounded border border-[#D2E3FC]">
+                          Live Token #{nextUpcoming.queue_token.token_number}
+                        </span>
+                        <span className="text-[12px] text-[#1A73E8] font-medium">
+                          {nextUpcoming.queue_token.status === "called"
+                            ? "Called to Gate / Weighbridge!"
+                            : nextUpcoming.queue_token.status === "processing"
+                            ? "Produce being weighed & graded"
+                            : nextUpcoming.queue_token.status === "completed"
+                            ? "Intake Completed"
+                            : "Waiting in Queue"}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     <BookingQRCode token={nextUpcoming.qr_code_token} />
@@ -1065,6 +1113,51 @@ export default function FarmerPortalPage() {
                             </div>
                           )}
                         </div>
+
+                        {/* Live Queue Token status */}
+                        {b.queue_token && (
+                          <div className="mt-2.5 p-2.5 bg-[#E8F0FE] border border-[#D2E3FC] rounded-[4px] flex items-center justify-between text-[12px]">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-[#0B3D91] bg-white px-2 py-0.5 rounded border border-[#D2E3FC]">
+                                Token #{b.queue_token.token_number}
+                              </span>
+                              <span className="text-[#1A73E8] font-medium">
+                                {b.queue_token.status === "called"
+                                  ? "Called to Gate / Weighbridge!"
+                                  : b.queue_token.status === "processing"
+                                  ? "Produce being weighed & graded"
+                                  : b.queue_token.status === "completed"
+                                  ? "Intake Completed"
+                                  : "Waiting in Queue"}
+                              </span>
+                            </div>
+                            {b.queue_token.status === "waiting" && b.queue_token.estimated_wait_minutes > 0 && (
+                              <span className="text-[#5F6368] text-[11px]">
+                                Est. wait: ~{b.queue_token.estimated_wait_minutes} mins
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Direct DBT Payment status */}
+                        {b.payment && (
+                          <div className="mt-2.5 p-2.5 bg-[#E6F4EA] border border-[#CEEAD6] rounded-[4px] flex items-center justify-between text-[12px]">
+                            <div className="flex items-center gap-2">
+                              <CreditCard className="w-4 h-4 text-[#137333]" />
+                              <span className="font-semibold text-[#137333]">
+                                ₹{Number(b.payment.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                              </span>
+                              <span className="text-[#137333] capitalize">
+                                &bull; DBT {b.payment.status === "completed" ? "Disbursed" : "Processing"}
+                              </span>
+                            </div>
+                            {b.payment.transaction_reference && (
+                              <span className="text-[11px] text-[#5F6368] font-mono hidden sm:inline">
+                                {b.payment.transaction_reference}
+                              </span>
+                            )}
+                          </div>
+                        )}
 
                         {canCancel && (
                           <div className="pt-2">

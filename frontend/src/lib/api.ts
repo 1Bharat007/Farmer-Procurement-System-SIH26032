@@ -377,6 +377,10 @@ export const apiClient = {
       const q = qs.toString();
       return request<any>(`/api/queue/${q ? '?' + q : ''}`);
     },
+    call: (tokenId: number) =>
+      request<any>(`/api/queue/${tokenId}/call/`, { method: 'POST' }),
+    complete: (tokenId: number) =>
+      request<any>(`/api/queue/${tokenId}/complete/`, { method: 'POST' }),
   },
 
   // Notifications
